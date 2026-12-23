@@ -113,17 +113,18 @@ async def try_dispatch_discord_order_notification(
 async def sync_discord_order_message(
     db: AsyncSession,
     order: Order,
-) -> None:
+) -> bool:
     notification = await find_discord_order_notification_crud(db, order.id)
 
     if not notification.discord_message_id:
-        return
+        return False
 
     await edit_order_discord_message(notification.discord_message_id, order)
     logger.info(
         "discord_order_message_synced",
         order_id=str(order.id),
     )
+    return True
 
 
 async def try_sync_discord_order_message(

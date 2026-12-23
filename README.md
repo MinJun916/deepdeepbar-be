@@ -44,6 +44,26 @@ docker compose exec deepdeepbar-be python -m scripts.create_admin
 `a1d7e9f3c2b5`가 관리자 입장 스키마를 적용한다. 관리자 세션·주문이 존재하면 해당
 마이그레이션의 downgrade는 실패하며, 데이터를 삭제하거나 임의 번호로 바꾸지 않는다.
 
+## 일괄 마감
+
+관리자 토큰으로 본문 없이 `POST /table-sessions/checkout-all`을 호출한다.
+주문 가능·메뉴판 전용 모드 모두에서 동작하며 현재 모드를 변경하지 않는다.
+실제 포스 기기에 전송하지 않으므로 포스 입력을 확인한 뒤 호출한다.
+
+조회 시점의 미등록 주문을 등록 완료로 표시한 뒤 관리자 세션을 포함한 활성
+세션을 체크아웃한다. 삭제된 데이터는 제외한다. 도중에 새 미등록 주문이 들어온
+세션은 체크아웃하지 않는다. 건별로 저장하므로 HTTP 200이어도 `orders.failed_ids`와
+`sessions.failed_ids`를 확인한다. 각 항목의 `succeeded`는 성공 건수다.
+
+기존 Discord 메시지 갱신에 실패하면 2초 후 실패한 건만 한 번 더 시도한다.
+갱신 단계에서 20초가 지나면 진행 중인 요청까지만 처리한다. 실패하거나 처리하지
+못한 건은 아래 관리자 API로 메시지만 최신 상태로 갱신할 수 있다.
+
+- `discord.failed_orders`의 ID마다 `POST /table-sessions/checkout-all/discord/order/{record_id}`
+- `discord.failed_sessions`의 ID마다 `POST /table-sessions/checkout-all/discord/session/{record_id}`
+
+기존 메시지 ID가 없는 건도 실패로 집계한다. 갱신 API는 새 메시지를 보내지 않는다.
+
 ## Discord 주문 모드 명령어
 
 배포 환경에서 다음 명령을 한 번 실행하면 현재 서버에 `/주문모드` 길드 명령어가

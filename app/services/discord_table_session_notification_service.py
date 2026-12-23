@@ -118,14 +118,14 @@ async def try_dispatch_discord_table_session_notification(
 async def sync_discord_table_session_message(
     db: AsyncSession,
     table_session: TableSession,
-) -> None:
+) -> bool:
     notification = await find_discord_table_session_notification_crud(
         db,
         table_session.id,
     )
 
     if not notification.discord_message_id:
-        return
+        return False
 
     await edit_table_session_discord_message(
         notification.discord_message_id,
@@ -135,6 +135,7 @@ async def sync_discord_table_session_message(
         "discord_table_session_message_synced",
         table_session_id=str(table_session.id),
     )
+    return True
 
 
 async def try_sync_discord_table_session_message(

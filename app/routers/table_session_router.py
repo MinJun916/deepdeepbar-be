@@ -11,9 +11,15 @@ from app.schemas.discord_table_session_notification_schema import (
     DiscordTableSessionNotificationResponse,
 )
 from app.schemas.table_session_schema import (
+    CloseAllTablesResponse,
     EnterTableRequest,
     EnterTableResponse,
     TableSessionResponse,
+)
+from app.services.close_all_tables_service import (
+    MessageKind,
+    close_all_tables,
+    sync_closing_messages,
 )
 from app.services.discord_table_session_notification_service import (
     get_discord_table_session_notification,
@@ -72,6 +78,32 @@ async def read_table_sessions(
     active_only: Annotated[bool, Query()] = True,
 ):
     return await get_table_sessions(db, active_only)
+
+
+@router.post(
+    "/checkout-all",
+    response_model=CloseAllTablesResponse,
+    summary="미등록 주문 포스 등록 및 전체 테이블 마감",
+    description=(
+        "주문 모드를 변경하지 않고 미등록 주문을 등록 완료로 표시한 뒤 "
+        "관리자 세션을 포함한 활성 세션을 체크아웃합니다. "
+        "건별로 저장하므로 응답의 실패 ID도 확인하세요."
+    ),
+)
+async def checkout_all_tables(current_user: authorized_admin, db: db):
+    return await close_all_tables(db, current_user.id)
+
+
+@router.post(
+    "/checkout-all/discord/{kind}/{record_id}",
+    response_model=CloseAllTablesResponse,
+    summary="주문 또는 테이블의 기존 Discord 메시지만 다시 갱신",
+)
+async def retry_closing_message(
+    kind: MessageKind, record_id: uuid.UUID, current_user: authorized_admin, db: db
+):
+    discord = await sync_closing_messages(db, [(kind, record_id)])
+    return CloseAllTablesResponse(discord=discord)
 
 
 @router.patch(

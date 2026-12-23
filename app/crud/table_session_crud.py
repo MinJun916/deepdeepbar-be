@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -149,3 +149,23 @@ async def checkout_table_session_crud(
         raise
 
     return table_session
+
+
+async def find_closing_targets_crud(
+    db: AsyncSession,
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    # 주문 가능 모드에서도 두 마감 대상을 같은 시점에 확정한다.
+    sessions = select(TableSession.id, literal(True)).where(
+        TableSession.deleted_at.is_(None), TableSession.checked_out_at.is_(None)
+    )
+    orders = select(Order.id, literal(False)).where(
+        Order.deleted_at.is_(None), Order.is_pos_registered.is_(False)
+    )
+    rows = await db.execute(sessions.union_all(orders))
+    session_ids, order_ids = [], []
+    for record_id, is_session in rows:
+        if is_session:
+            session_ids.append(record_id)
+        else:
+            order_ids.append(record_id)
+    return session_ids, order_ids

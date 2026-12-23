@@ -1,4 +1,6 @@
-from sqlalchemy import Boolean, String, true
+from datetime import date
+
+from sqlalchemy import Boolean, Date, String, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base_model import BaseModel
@@ -21,3 +23,4 @@ class StoreSetting(BaseModel):
         default=True,
         server_default=true(),
     )
+    last_auto_close_date: Mapped[date | None] = mapped_column(Date, nullable=True)

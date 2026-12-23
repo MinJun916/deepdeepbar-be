@@ -77,7 +77,9 @@ async def sync_closing_messages(
     return result
 
 
-async def close_all_tables(db: AsyncSession, admin_id: UUID) -> CloseAllTablesResponse:
+async def close_all_tables(
+    db: AsyncSession, admin_id: UUID | None
+) -> CloseAllTablesResponse:
     session_ids, order_ids = await find_closing_targets_crud(db)
     result = CloseAllTablesResponse()
     messages: list[tuple[MessageKind, UUID]] = []

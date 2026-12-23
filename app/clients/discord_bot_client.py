@@ -230,7 +230,7 @@ def build_table_session_message_payload(table_session: TableSession) -> dict:
         checkout_actor = (
             f"<@{table_session.checked_out_by_discord_user_id}>"
             if table_session.checked_out_by_discord_user_id
-            else "관리자 API"
+            else ("관리자 API" if table_session.checked_out_by_user_id else "자동 마감")
         )
         fields.insert(
             3,

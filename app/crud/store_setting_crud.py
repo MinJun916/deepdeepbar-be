@@ -1,4 +1,6 @@
-from sqlalchemy import select
+from datetime import date
+
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants.status_code import INTERNAL_SERVER_ERROR
@@ -37,6 +39,31 @@ async def find_store_setting_for_order_crud(db: AsyncSession) -> StoreSetting:
         .with_for_update(read=True)
     )
     return require_store_setting(result.scalar_one_or_none())
+
+
+async def claim_auto_close_crud(db: AsyncSession, day: date) -> bool:
+    try:
+        result = await db.execute(
+            update(StoreSetting)
+            .where(
+                StoreSetting.scope == GLOBAL_STORE_SCOPE,
+                StoreSetting.deleted_at.is_(None),
+                or_(
+                    StoreSetting.last_auto_close_date.is_(None),
+                    StoreSetting.last_auto_close_date < day,
+                ),
+            )
+            # 자동 마감 실행 기록은 주문 모드의 수정 시각에 영향을 주지 않는다.
+            .values(last_auto_close_date=day, updated_at=StoreSetting.updated_at)
+            .returning(StoreSetting.id)
+        )
+        claimed = result.scalar_one_or_none() is not None
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    return claimed
 
 
 async def update_order_mode_crud(

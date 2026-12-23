@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str
+    auto_close_enabled: bool = False
 
     jwt_secret_key: str
     jwt_algorithm: str
@@ -33,6 +34,7 @@ class Settings(BaseSettings):
     discord_guild_id: str | None = None
     discord_order_channel_id: str | None = None
     discord_table_channel_id: str | None = None
+    discord_auto_close_channel_id: str | None = None
 
     @property
     def discord_timeout_seconds(self) -> float:

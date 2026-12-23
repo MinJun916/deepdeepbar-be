@@ -1,7 +1,11 @@
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.models
+from app.core.config import settings
 from app.core.exceptions import AppError, app_error_handler, unhandled_exception_handler
 from app.middlewares.logging_middleware import LoggingMiddleware
 from app.routers.admin_user_router import router as admin_user_router
@@ -13,6 +17,23 @@ from app.routers.recipe_router import router as recipe_router
 from app.routers.staff_call_router import router as staff_call_router
 from app.routers.store_setting_router import router as store_setting_router
 from app.routers.table_session_router import router as table_session_router
+from app.services.auto_close_service import run_auto_close_scheduler
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not settings.auto_close_enabled:
+        yield
+        return
+
+    task = asyncio.create_task(run_auto_close_scheduler())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
 
 tags_metadata = [
     {
@@ -50,6 +71,7 @@ tags_metadata = [
 ]
 
 app = FastAPI(
+    lifespan=lifespan,
     title="DeepDeepBar API",
     description="""
     혼자와도 함께하는 밤이 깊어질수록 더 좋아지는 공간, 딥딥의 백엔드 API입니다.

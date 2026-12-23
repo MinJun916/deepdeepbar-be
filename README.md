@@ -44,6 +44,31 @@ docker compose exec deepdeepbar-be python -m scripts.create_admin
 `a1d7e9f3c2b5`가 관리자 입장 스키마를 적용한다. 관리자 세션·주문이 존재하면 해당
 마이그레이션의 downgrade는 실패하며, 데이터를 삭제하거나 임의 번호로 바꾸지 않는다.
 
+## 매일 오전 10시 자동 마감
+
+배포 이미지에서는 한국 시간 10:00에 아래 일괄 마감과 같은 처리를 실행한다.
+주문 모드는 유지한다. 기존 Discord 메시지를 갱신하고 결과는 서버 로그의
+`auto_close_completed`에 남긴다. 수동 마감은 결과 알림을 보내지 않는다.
+
+자동 마감 결과를 받으려면 Discord 사용자 설정 → 고급 → 개발자 모드를 켜고
+텍스트 채널을 우클릭해 채널 ID를 복사한다. 기존 봇에 해당 채널의 채널 보기와
+메시지 보내기 권한을 부여한다. 서버의 `.env`에 `DISCORD_AUTO_CLOSE_CHANNEL_ID`를
+숫자 ID로 설정한 뒤 새 이미지 배포 시 컨테이너를 재생성한다. 이미 배포했다면
+`docker compose up -d --force-recreate deepdeepbar-be`로 반영한다.
+값이 없으면 결과 알림만 생략한다.
+
+제목에는 한국 시간 기준 실행 전날 날짜를 표시한다. 마감 대상은 날짜로 제한하지
+않는다. 실패 건수는 포스 등록, 체크아웃, Discord 갱신 실패와 미처리 건의 합계다.
+일부 실패는 ⚠️로 표시하며, 마감 처리 중 예외가 발생하면 중단 알림을 보낸다.
+알림 전송 오류는 `auto_close_report_failed`로 기록한다.
+
+`AUTO_CLOSE_ENABLED=false`로 비활성화할 수 있다. Docker 이미지 밖에서 직접
+실행할 때는 기본값이 꺼져 있다. 배포 전 `alembic upgrade head`가 필요하다.
+
+같은 날 한 번만 시작하도록 DB에 실행 날짜를 먼저 기록한다. 10:00분 동안 서버가
+꺼져 있었거나 실행 도중 중단된 경우에는 뒤늦게 자동으로 다시 실행하지 않는다.
+남은 마감 대상은 관리자 API로 처리한다.
+
 ## 일괄 마감
 
 관리자 토큰으로 본문 없이 `POST /table-sessions/checkout-all`을 호출한다.

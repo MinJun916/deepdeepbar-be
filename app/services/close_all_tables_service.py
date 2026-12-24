@@ -1,10 +1,16 @@
 import asyncio
+from collections import deque
 from time import monotonic
 from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.discord_bot_client import (
+    ClosingDiscordRateLimit,
+    DiscordRateLimitError,
+)
+from app.core.config import settings
 from app.core.logger import logger
 from app.crud.table_session_crud import (
     find_closing_targets_crud,
@@ -22,59 +28,89 @@ from app.services.order_service import get_order, update_order_pos_registration
 from app.services.table_session_service import checkout_table_session
 
 DISCORD_SYNC_BUDGET_SECONDS = 20
+AUTO_CLOSE_DISCORD_SYNC_BUDGET_SECONDS = 300
+DISCORD_RATE_LIMIT_RETRIES = 3
 MessageKind = Literal["order", "session"]
 
 
 async def sync_closing_messages(
     db: AsyncSession,
     messages: list[tuple[MessageKind, UUID]],
+    *,
+    auto_close: bool = False,
 ) -> DiscordClosingResult:
     result = DiscordClosingResult()
-    deadline = monotonic() + DISCORD_SYNC_BUDGET_SECONDS
-    pending = messages
-    for attempt in range(2):
-        failed = []
-        for index, (kind, record_id) in enumerate(pending):
-            # 외부 응답이 지연되면 남은 ID를 반환해 개별 재시도를 허용한다.
-            if monotonic() >= deadline:
-                failed.extend(pending[index:])
-                break
+    budget = (
+        AUTO_CLOSE_DISCORD_SYNC_BUDGET_SECONDS
+        if auto_close
+        else DISCORD_SYNC_BUDGET_SECONDS
+    )
+    deadline = monotonic() + budget
+    rate_limit = ClosingDiscordRateLimit()
+    channels = {
+        "order": settings.discord_order_channel_id,
+        "session": settings.discord_table_channel_id,
+    }
+    # 일반 오류 재시도와 Discord 요청 제한 재시도는 메시지별로 따로 센다.
+    failures = {"order": result.failed_orders, "session": result.failed_sessions}
+    pending = deque((kind, uid, 0, 0.0) for kind, uid in messages)
+    while pending:
+        kind, record_id, retries, retry_at = pending.popleft()
+        now = monotonic()
+        delay = max(rate_limit.delay(channels[kind]), retry_at - now)
+        if now + delay < deadline:
+            if delay:
+                await asyncio.sleep(delay)
             try:
-                if kind == "order":
-                    order = await get_order(db, record_id)
-                    synced = await sync_discord_order_message(db, order)
-                else:
-                    table = await find_table_session_by_id_crud(db, record_id)
-                    synced = (
-                        table is not None
-                        and table.table_number is not None
-                        and await sync_discord_table_session_message(db, table)
-                    )
-                if synced:
-                    result.succeeded += 1
+                async with asyncio.timeout(deadline - monotonic()):
+                    if await sync_closing_message(db, kind, record_id, rate_limit):
+                        result.succeeded += 1
+                        continue
+            except DiscordRateLimitError:
+                if retries < DISCORD_RATE_LIMIT_RETRIES:
+                    pending.append((kind, record_id, retries + 1, retry_at))
                     continue
+                logger.warning(
+                    "closing_discord_rate_limit_exhausted", kind=kind, id=str(record_id)
+                )
+                failures[kind].append(record_id)
+                continue
             except Exception:
                 logger.exception(
                     "closing_discord_sync_failed", kind=kind, id=str(record_id)
                 )
             finally:
-                # 다음 메시지 조회와 재시도 대기 전에 읽기 트랜잭션을 끝낸다.
+                # Discord 대기 전에 읽기 트랜잭션을 끝낸다.
                 await db.rollback()
-            failed.append((kind, record_id))
-        pending = failed
-        if not pending:
-            return result
-        if attempt == 0:
-            if monotonic() + 2 >= deadline:
-                break
-            await asyncio.sleep(2)
+            if not retry_at:
+                pending.append((kind, record_id, retries, monotonic() + 2))
+                continue
 
-    for kind, record_id in pending:
-        if kind == "order":
-            result.failed_orders.append(record_id)
-        else:
-            result.failed_sessions.append(record_id)
+        failures[kind].append(record_id)
+
     return result
+
+
+async def sync_closing_message(
+    db: AsyncSession,
+    kind: MessageKind,
+    record_id: UUID,
+    rate_limit: ClosingDiscordRateLimit,
+) -> bool:
+    if kind == "order":
+        order = await get_order(db, record_id)
+        return await sync_discord_order_message(
+            db, order, closing_rate_limit=rate_limit
+        )
+
+    table = await find_table_session_by_id_crud(db, record_id)
+    return (
+        table is not None
+        and table.table_number is not None
+        and await sync_discord_table_session_message(
+            db, table, closing_rate_limit=rate_limit
+        )
+    )
 
 
 async def close_all_tables(
@@ -111,5 +147,7 @@ async def close_all_tables(
         if table.table_number is not None:
             messages.append(("session", session_id))
 
-    result.discord = await sync_closing_messages(db, messages)
+    result.discord = await sync_closing_messages(
+        db, messages, auto_close=admin_id is None
+    )
     return result

@@ -80,9 +80,13 @@ docker compose exec deepdeepbar-be python -m scripts.create_admin
 세션은 체크아웃하지 않는다. 건별로 저장하므로 HTTP 200이어도 `orders.failed_ids`와
 `sessions.failed_ids`를 확인한다. 각 항목의 `succeeded`는 성공 건수다.
 
-기존 Discord 메시지 갱신에 실패하면 2초 후 실패한 건만 한 번 더 시도한다.
-갱신 단계에서 20초가 지나면 진행 중인 요청까지만 처리한다. 실패하거나 처리하지
-못한 건은 아래 관리자 API로 메시지만 최신 상태로 갱신할 수 있다.
+Discord가 요청 한도에 도달했다고 알리면 다음 갱신을 기다린다. HTTP 429가
+반환되면 Discord가 지정한 시간만큼 기다린 뒤 해당 메시지를 최대 3회 재시도한다.
+다른 오류는 2초 후 실패한 건만 한 번 더 시도한다.
+
+메시지 갱신에는 자동 마감 시 최대 5분, 수동 마감 및 개별 재시도 시 최대 20초를
+사용한다. 대기 시간이 부족하거나 끝까지 갱신하지 못한 메시지는 실패 목록에
+남는다. 아래 관리자 API로 해당 메시지만 최신 상태로 갱신할 수 있다.
 
 - `discord.failed_orders`의 ID마다 `POST /table-sessions/checkout-all/discord/order/{record_id}`
 - `discord.failed_sessions`의 ID마다 `POST /table-sessions/checkout-all/discord/session/{record_id}`

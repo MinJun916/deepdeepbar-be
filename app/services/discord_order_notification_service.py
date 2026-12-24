@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.discord_bot_client import (
+    ClosingDiscordRateLimit,
     DiscordBotError,
     edit_order_discord_message,
     send_order_discord_message,
@@ -113,13 +114,19 @@ async def try_dispatch_discord_order_notification(
 async def sync_discord_order_message(
     db: AsyncSession,
     order: Order,
+    *,
+    closing_rate_limit: ClosingDiscordRateLimit | None = None,
 ) -> bool:
     notification = await find_discord_order_notification_crud(db, order.id)
 
     if not notification.discord_message_id:
         return False
 
-    await edit_order_discord_message(notification.discord_message_id, order)
+    await edit_order_discord_message(
+        notification.discord_message_id,
+        order,
+        closing_rate_limit=closing_rate_limit,
+    )
     logger.info(
         "discord_order_message_synced",
         order_id=str(order.id),

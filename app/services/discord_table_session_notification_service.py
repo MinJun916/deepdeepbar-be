@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.discord_bot_client import (
+    ClosingDiscordRateLimit,
     DiscordBotError,
     edit_table_session_discord_message,
     send_table_session_discord_message,
@@ -118,6 +119,8 @@ async def try_dispatch_discord_table_session_notification(
 async def sync_discord_table_session_message(
     db: AsyncSession,
     table_session: TableSession,
+    *,
+    closing_rate_limit: ClosingDiscordRateLimit | None = None,
 ) -> bool:
     notification = await find_discord_table_session_notification_crud(
         db,
@@ -130,6 +133,7 @@ async def sync_discord_table_session_message(
     await edit_table_session_discord_message(
         notification.discord_message_id,
         table_session,
+        closing_rate_limit=closing_rate_limit,
     )
     logger.info(
         "discord_table_session_message_synced",

@@ -1,12 +1,14 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, patch
 from uuid import uuid4
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients import discord_bot_client as discord
 from app.core.exceptions import AppError
 from app.database.connection import get_db
 from app.dependencies.auth_dependency import get_current_user
@@ -134,8 +136,13 @@ class CloseAllTablesTests(IsolatedAsyncioTestCase):
                     ],
                 )
                 self.get_table.assert_awaited_once_with(self.db, table.id)
-                self.assertEqual(sync_order.await_args_list, [call(self.db, order)] * 2)
-                sync_table.assert_awaited_once_with(self.db, table)
+                self.assertEqual(
+                    sync_order.await_args_list,
+                    [call(self.db, order, closing_rate_limit=ANY)] * 2,
+                )
+                sync_table.assert_awaited_once_with(
+                    self.db, table, closing_rate_limit=ANY
+                )
                 self.db.execute.assert_not_awaited()
 
                 after = await self.client.get(ORDER_MODE_URL)
@@ -222,8 +229,8 @@ class CloseAllTablesTests(IsolatedAsyncioTestCase):
         self.checkout.assert_not_awaited()
         self.get_order.assert_awaited_once_with(self.db, order.id)
         self.get_table.assert_awaited_once_with(self.db, table.id)
-        sync_order.assert_awaited_once_with(self.db, order)
-        sync_table.assert_awaited_once_with(self.db, table)
+        sync_order.assert_awaited_once_with(self.db, order, closing_rate_limit=ANY)
+        sync_table.assert_awaited_once_with(self.db, table, closing_rate_limit=ANY)
 
     async def test_discord_budget_returns_unprocessed_ids(self):
         order_id, session_id = uuid4(), uuid4()
@@ -234,3 +241,135 @@ class CloseAllTablesTests(IsolatedAsyncioTestCase):
         self.assertEqual(result.failed_orders, [order_id])
         self.assertEqual(result.failed_sessions, [session_id])
         self.db.execute.assert_not_awaited()
+
+    def mock_discord(self, responses):
+        requests = []
+        sleeps = []
+        now = 0.0
+
+        def monotonic():
+            return now
+
+        async def sleep(seconds):
+            nonlocal now
+            self.assertEqual(self.db.rollback.await_count, len(requests))
+            sleeps.append(seconds)
+            now += seconds
+
+        def respond(request):
+            requests.append(request.url.path)
+            return next(responses)
+
+        self.enterContext(patch.object(batch, "monotonic", side_effect=monotonic))
+        self.enterContext(patch.object(discord, "monotonic", side_effect=monotonic))
+        batch.asyncio.sleep.side_effect = sleep
+        client_factory = httpx.AsyncClient
+        self.enterContext(
+            patch.object(
+                discord.httpx,
+                "AsyncClient",
+                side_effect=lambda: client_factory(
+                    transport=httpx.MockTransport(respond)
+                ),
+            )
+        )
+        self.enterContext(
+            patch.multiple(
+                discord.settings,
+                discord_bot_token=SecretStr("test-discord-token"),
+                discord_table_channel_id="closing-tables",
+            )
+        )
+        self.enterContext(
+            patch.object(
+                table_discord,
+                "find_discord_table_session_notification_crud",
+                side_effect=lambda db, record_id: SimpleNamespace(
+                    discord_message_id=str(record_id)
+                ),
+            )
+        )
+        self.get_table.side_effect = lambda db, record_id: TableSession(
+            id=record_id, table_number=1, created_at=datetime.now(timezone.utc)
+        )
+        return requests, sleeps
+
+    async def test_discord_waits_for_bucket_reset_and_429_responses(self):
+        session_ids = [uuid4(), uuid4()]
+        requests, sleeps = self.mock_discord(
+            iter(
+                [
+                    httpx.Response(
+                        200,
+                        headers={
+                            "X-RateLimit-Remaining": "0",
+                            "X-RateLimit-Reset-After": "0.25",
+                        },
+                    ),
+                    httpx.Response(429, json={"retry_after": 1.5}),
+                    httpx.Response(429, headers={"Retry-After": "0.75"}),
+                    httpx.Response(200),
+                ]
+            )
+        )
+
+        result = await batch.sync_closing_messages(
+            self.db, [("session", record_id) for record_id in session_ids]
+        )
+
+        self.assertEqual(result.succeeded, 2)
+        self.assertEqual(result.failed_sessions, [])
+        self.assertEqual(sleeps, [0.25, 1.5, 0.75])
+        self.assertEqual(
+            [path.rsplit("/", 1)[1] for path in requests],
+            [str(session_ids[0])] + [str(session_ids[1])] * 3,
+        )
+
+    async def test_discord_retries_429_at_most_three_times(self):
+        session_id = uuid4()
+        requests, sleeps = self.mock_discord(
+            iter(httpx.Response(429, json={"retry_after": 0.5}) for _ in range(4))
+        )
+
+        result = await batch.sync_closing_messages(self.db, [("session", session_id)])
+
+        self.assertEqual(result.failed_sessions, [session_id])
+        self.assertEqual(len(requests), 4)
+        self.assertEqual(sleeps, [0.5, 0.5, 0.5])
+
+    async def test_discord_auto_close_budget_allows_longer_wait_than_manual(self):
+        session_id = uuid4()
+        self.targets.return_value = ([session_id], [])
+        self.checkout.return_value = TableSession(id=session_id, table_number=1)
+        requests, sleeps = self.mock_discord(
+            iter(
+                [
+                    httpx.Response(429, json={"retry_after": 25}),
+                    httpx.Response(429, json={"retry_after": 25}),
+                    httpx.Response(200),
+                ]
+            )
+        )
+
+        manual = await batch.close_all_tables(self.db, self.admin_id)
+        auto = await batch.close_all_tables(self.db, None)
+
+        self.assertEqual(manual.discord.failed_sessions, [session_id])
+        self.assertEqual(auto.discord.succeeded, 1)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(sleeps, [25])
+
+    async def test_transient_failure_does_not_consume_rate_limit_retries(self):
+        requests, sleeps = self.mock_discord(
+            iter(
+                [
+                    httpx.Response(500),
+                    *[httpx.Response(429, json={"retry_after": 1}) for _ in range(3)],
+                    httpx.Response(200),
+                ]
+            )
+        )
+        result = await batch.sync_closing_messages(self.db, [("session", uuid4())])
+        self.assertEqual(result.succeeded, 1)
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(sleeps, [2, 1, 1, 1])
